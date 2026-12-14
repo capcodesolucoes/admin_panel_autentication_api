@@ -19,7 +19,7 @@ export function SecretOnceDialog({ secret, onClose }: { secret: string; onClose:
   }
 
   return (
-    <div role="dialog" aria-modal="true" aria-labelledby="secret-title" className="dialog" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+    <div role="dialog" aria-modal="true" aria-labelledby="secret-title" className="dialog" onKeyDown={(e) => e.key === 'Escape' && e.preventDefault()}>
       <h2 id="secret-title">Segredo do cliente</h2>
       <p>{SECRET_NOTICE}</p>
       <code>{secret}</code>

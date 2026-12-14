@@ -120,6 +120,21 @@ describe('client apps', () => {
     expect(screen.getByText(SECRET)).toBeInTheDocument();
   });
 
+  it('pressing Escape keeps the secret dialog open', async () => {
+    setupApi({
+      'POST /admin/api/auth/client-apps': () => ({ status: 201, body: { ...DETAIL, clientSecret: SECRET } }),
+    });
+    const user = userEvent.setup();
+    renderAt('/clientes-oauth/novo');
+    await user.type(await screen.findByLabelText('Nome'), 'Meu cliente');
+    await user.type(screen.getByLabelText('URLs de redirecionamento'), 'https://a.example.com/cb');
+    await user.click(screen.getByRole('button', { name: 'Criar' }));
+    await screen.findByText(SECRET);
+    await user.keyboard('{Escape}');
+    expect(screen.getByText(SECRET)).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
   it('a failed create leaves no secret and no dialog', async () => {
     setupApi({ 'POST /admin/api/auth/client-apps': () => ({ status: 400, body: { code: 'BAD' } }) });
     const user = userEvent.setup();
