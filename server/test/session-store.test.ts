@@ -87,6 +87,18 @@ describe.skipIf(!url)('PgSessionStore', () => {
   afterAll(async () => {
     await pool.end();
   });
+  it('get deletes and returns null for rows sealed with another key or tampered', async () => {
+    await pool.query('DELETE FROM admin_sessions');
+    const store = new PgSessionStore(pool, key, 30, 8);
+    const other = new PgSessionStore(pool, randomBytes(32), 30, 8);
+    const a = await other.create(input);
+    expect(await store.get(a.id, new Date())).toBeNull();
+    const b = await store.create(input);
+    await pool.query("UPDATE admin_sessions SET refresh_sealed = 'x.y.z' WHERE id_hash = $1", [hashSessionId(b.id)]);
+    expect(await store.get(b.id, new Date())).toBeNull();
+    const { rows } = await pool.query('SELECT 1 FROM admin_sessions');
+    expect(rows).toHaveLength(0);
+  });
   suite(
     async () => {
       await pool.query('DELETE FROM admin_sessions');

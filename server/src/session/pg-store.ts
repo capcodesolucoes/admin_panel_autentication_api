@@ -62,7 +62,14 @@ export class PgSessionStore implements SessionStore {
       await this.pool.query('DELETE FROM admin_sessions WHERE id_hash = $1', [h]);
       return null;
     }
-    return this.toSession(id, row);
+    try {
+      return this.toSession(id, row);
+    } catch {
+      // Undecryptable row (rotated SESSION_KEY or corruption): treat as invalid. No values logged.
+      console.warn('admin session row could not be decrypted; deleting it');
+      await this.pool.query('DELETE FROM admin_sessions WHERE id_hash = $1', [h]);
+      return null;
+    }
   }
 
   async touch(id: string, now: Date) {
