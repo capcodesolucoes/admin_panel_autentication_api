@@ -11,6 +11,22 @@ describe('crypto', () => {
   it('open with another key throws', () => {
     expect(() => openToken(randomBytes(32), sealToken(key, 'x'))).toThrow();
   });
+  it('open rejects malformed sealed value', () => {
+    expect(() => openToken(key, 'a.b')).toThrow('invalid sealed token');
+    expect(() => openToken(key, 'a.b.c.d')).toThrow('invalid sealed token');
+  });
+  it('open rejects tampered ciphertext', () => {
+    const [iv, tag, enc] = sealToken(key, 'secret').split('.');
+    const flipped = Buffer.from(enc!, 'base64url');
+    flipped[0] = flipped[0]! ^ 0xff;
+    expect(() => openToken(key, [iv, tag, flipped.toString('base64url')].join('.'))).toThrow();
+  });
+  it('open rejects wrong iv or tag length', () => {
+    const [iv, tag, enc] = sealToken(key, 'secret').split('.');
+    const short = (b64: string) => Buffer.from(b64, 'base64url').subarray(0, 4).toString('base64url');
+    expect(() => openToken(key, [iv, short(tag!), enc].join('.'))).toThrow('invalid sealed token');
+    expect(() => openToken(key, [short(iv!), tag, enc].join('.'))).toThrow('invalid sealed token');
+  });
   it('two seals of the same text differ', () => {
     expect(sealToken(key, 'x')).not.toBe(sealToken(key, 'x'));
   });
