@@ -72,8 +72,14 @@ export class AuthClient {
     return this.request('POST', '/auth/refresh', { body: { refreshToken }, ctx });
   }
 
-  logout(accessToken: string, ctx?: RequestContext) {
-    return this.request('POST', '/auth/logout', { accessToken, ctx });
+  /** LogoutBodySchema is a required JSON object; refreshToken is its (optional) only field. */
+  logout(accessToken: string, refreshToken?: string, ctx?: RequestContext) {
+    return this.request('POST', '/auth/logout', { accessToken, body: refreshToken ? { refreshToken } : {}, ctx });
+  }
+
+  /** Login step 2 helper: sends the e-mail code for the MFA challenge (no Bearer). */
+  mfaEmailCode(mfaToken: string, ctx?: RequestContext) {
+    return this.request('POST', '/auth/mfa/email-code', { body: { mfaToken }, ctx });
   }
 
   mfaSetup(accessToken: string, ctx?: RequestContext) {

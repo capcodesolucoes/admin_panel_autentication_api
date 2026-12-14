@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.js';
 import { AuthClient } from '../src/auth-client.js';
 import { loadConfig } from '../src/config.js';
 import { MemorySessionStore } from '../src/session/memory-store.js';
-import { startFakeAuth, type FakeAuthOptions } from './fake-auth.js';
+import { PASSWORD, startFakeAuth, type FakeAuthOptions } from './fake-auth.js';
 
 type Fake = Awaited<ReturnType<typeof startFakeAuth>>;
 
@@ -55,7 +55,7 @@ function setCookieHeader(res: { headers: Record<string, unknown> }, name: string
   return arr.find((c) => String(c).startsWith(`${name}=`)) as string | undefined;
 }
 
-async function login(password = 'secret') {
+async function login(password = PASSWORD) {
   return app.inject({
     method: 'POST',
     url: '/admin/api/session/login',
@@ -101,10 +101,21 @@ describe('session routes', () => {
       expect(h).not.toContain('mfa-token-1');
     });
 
-    it('login passes through 401, 423 and 429', async () => {
-      expect((await login('nope')).statusCode).toBe(401);
-      expect((await login('nope')).json()).toEqual({ code: 'INVALID_CREDENTIALS' });
-      expect((await login('rate')).statusCode).toBe(429);
+    it('login maps wrong password (401) and an upstream VALIDATION_ERROR (400) to 401 INVALID_CREDENTIALS', async () => {
+      const wrong = await login('wrong-password');
+      expect(wrong.statusCode).toBe(401);
+      expect(wrong.json()).toEqual({ code: 'INVALID_CREDENTIALS' });
+      // 'nope' fails LoginBodySchema (minLength 8): auth answers 400 VALIDATION_ERROR; no details leak.
+      const short = await login('nope');
+      expect(short.statusCode).toBe(401);
+      expect(short.json()).toEqual({ code: 'INVALID_CREDENTIALS' });
+    });
+
+    it('login passes through the rate limit as 429 RATE_LIMITED with Retry-After', async () => {
+      const res = await login('rate-limited');
+      expect(res.statusCode).toBe(429);
+      expect(res.json()).toEqual({ code: 'RATE_LIMITED' });
+      expect(res.headers['retry-after']).toBe('30');
     });
 
     it('mfa verify sets admin_session cookie with HttpOnly Secure SameSite=Strict Path=/admin', async () => {
@@ -179,7 +190,11 @@ describe('session routes', () => {
         headers: { 'x-csrf-token': csrf },
       });
       expect(res.statusCode).toBe(204);
-      expect(fake.calls.some((c) => c.path.endsWith('/auth/logout') && String(c.headers.authorization).startsWith('Bearer '))).toBe(true);
+      const call = fake.calls.find((c) => c.path.endsWith('/auth/logout'))!;
+      expect(String(call.headers.authorization)).toMatch(/^Bearer /);
+      expect(call.body).toEqual({ refreshToken: 'refresh-1' });
+      // auth really revoked the session (LogoutBodySchema requires a JSON object body).
+      expect(fake.logouts).toHaveLength(1);
       expect(setCookieHeader(res, 'admin_session')).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/);
       const after = await app.inject({ method: 'GET', url: '/admin/api/session', cookies: { admin_session: session.value } });
       expect(after.statusCode).toBe(401);
@@ -271,7 +286,7 @@ describe('session routes', () => {
         headers: { 'x-csrf-token': csrf },
       });
       expect(setup1.statusCode).toBe(200);
-      expect(setup1.json()).toEqual({ qrCodeUrl: 'otpauth://totp/x?secret=ABC' });
+      expect(setup1.json()).toEqual({ qrCodeUrl: 'data:image/png;base64,QRCODE' });
     });
 
     it('mfa-setup/verify returns recovery codes and destroys the session', async () => {
@@ -403,18 +418,138 @@ describe('session routes', () => {
       expect(await store.get(sid, clock)).toBeNull();
     });
 
-    it('(c) INVALID_CODE stays for upstream 400', async () => {
-      await setup({ role: 'ADMIN', mfa: false });
+    it.each(['000000', '12345'])(
+      '(c) a wrong enrollment code %s (auth 401 MFA_CODE_INVALID / 400 VALIDATION_ERROR) is 400 INVALID_CODE and keeps the session',
+      async (code) => {
+        await setup({ role: 'ADMIN', mfa: false });
+        const l = await login();
+        const sid = cookieOf(l, 'admin_session')!.value;
+        const res = await app.inject({
+          method: 'POST',
+          url: '/admin/api/session/mfa-setup/verify',
+          payload: { code },
+          cookies: { admin_session: sid },
+          headers: { 'x-csrf-token': l.json().csrfToken },
+        });
+        expect(res.statusCode).toBe(400);
+        expect(res.json()).toEqual({ code: 'INVALID_CODE' });
+        expect(fake.calls.filter((c) => c.path.endsWith('/auth/refresh'))).toHaveLength(0);
+        expect(await store.get(sid, clock)).not.toBeNull();
+        expect(setCookieHeader(res, 'admin_session')).toBeUndefined();
+      },
+    );
+  });
+
+  describe('login errors from auth', () => {
+    it.each([
+      ['unverifiedEmail', 403, 'EMAIL_NOT_VERIFIED'],
+      ['inactiveEmail', 403, 'USER_INACTIVE'],
+      ['lockedEmail', 429, 'ACCOUNT_LOCKED'],
+    ] as const)('%s: auth answer becomes %i %s', async (opt, status, code) => {
+      await setup({ role: 'ADMIN', mfa: true, [opt]: 'admin@example.com' });
+      const res = await login();
+      expect(res.statusCode).toBe(status);
+      expect(res.json()).toEqual({ code });
+      expect(cookieOf(res, 'admin_session')).toBeUndefined();
+    });
+  });
+
+  describe('login MFA errors from auth', () => {
+    it('a wrong code (401 MFA_CODE_INVALID) is 401 INVALID_CODE and keeps the MFA cookie', async () => {
+      await setup({ role: 'ADMIN', mfa: true });
       const l = await login();
       const res = await app.inject({
         method: 'POST',
-        url: '/admin/api/session/mfa-setup/verify',
-        payload: { code: '000000' },
-        cookies: { admin_session: cookieOf(l, 'admin_session')!.value },
-        headers: { 'x-csrf-token': l.json().csrfToken },
+        url: '/admin/api/session/mfa',
+        payload: { code: '000000', method: 'TOTP' },
+        cookies: { admin_mfa: cookieOf(l, 'admin_mfa')!.value },
       });
-      expect(res.statusCode).toBe(400);
+      expect(res.statusCode).toBe(401);
       expect(res.json()).toEqual({ code: 'INVALID_CODE' });
+      expect(setCookieHeader(res, 'admin_mfa')).toBeUndefined();
+    });
+
+    it('an expired challenge (401 MFA_TOKEN_EXPIRED) is 401 MFA_EXPIRED and clears the MFA cookie', async () => {
+      await setup({ role: 'ADMIN', mfa: true, mfaTokenExpired: true });
+      const l = await login();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa',
+        payload: { code: '123456', method: 'TOTP' },
+        cookies: { admin_mfa: cookieOf(l, 'admin_mfa')!.value },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ code: 'MFA_EXPIRED' });
+      expect(setCookieHeader(res, 'admin_mfa')).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/);
+    });
+  });
+
+  describe('upstream logout', () => {
+    it('NOT_ADMIN login revokes the upstream session', async () => {
+      await setup({ role: 'USER' });
+      const res = await login();
+      expect(res.statusCode).toBe(403);
+      expect(fake.logouts).toHaveLength(1);
+    });
+
+    it('DELETE session with an expired access token refreshes once and then revokes', async () => {
+      await setup({ role: 'ADMIN', mfa: true, expireLoginTokens: true });
+      const { session, csrf } = await fullLogin();
+      const res = await app.inject({
+        method: 'DELETE',
+        url: '/admin/api/session',
+        cookies: { admin_session: session.value },
+        headers: { 'x-csrf-token': csrf },
+      });
+      expect(res.statusCode).toBe(204);
+      expect(fake.calls.filter((c) => c.path.endsWith('/auth/refresh'))).toHaveLength(1);
+      expect(fake.logouts).toHaveLength(1);
+      expect(fake.calls.filter((c) => c.path.endsWith('/auth/logout')).at(-1)!.body).toEqual({ refreshToken: 'refresh-2' });
+    });
+  });
+
+  describe('MFA code by e-mail', () => {
+    const emailCode = (mfa?: string, headers: Record<string, string> = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa/email-code',
+        ...(mfa ? { cookies: { admin_mfa: mfa } } : {}),
+        headers,
+      });
+
+    it('sends the e-mail code with the sealed mfaToken; no session or CSRF needed', async () => {
+      await setup({ role: 'ADMIN', mfa: true, mfaMethods: ['TOTP', 'EMAIL', 'RECOVERY'] });
+      const l = await login();
+      const res = await emailCode(cookieOf(l, 'admin_mfa')!.value, { 'x-forwarded-for': '203.0.113.7' });
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ sent: true });
+      const call = fake.calls.find((c) => c.path.endsWith('/auth/mfa/email-code'))!;
+      expect(call.method).toBe('POST');
+      expect(call.body).toEqual({ mfaToken: 'mfa-token-1' });
+      expect(call.headers.authorization).toBeUndefined();
+      expect(call.headers['x-forwarded-for']).toBe('203.0.113.7');
+      expect(cookieOf(res, 'admin_session')).toBeUndefined();
+    });
+
+    it('without a valid admin_mfa cookie it is 401 MFA_EXPIRED and auth is not called', async () => {
+      await setup({ role: 'ADMIN', mfa: true, mfaMethods: ['TOTP', 'EMAIL'] });
+      for (const res of [await emailCode(), await emailCode('garbage')]) {
+        expect(res.statusCode).toBe(401);
+        expect(res.json()).toEqual({ code: 'MFA_EXPIRED' });
+      }
+      expect(fake.calls.some((c) => c.path.endsWith('/auth/mfa/email-code'))).toBe(false);
+    });
+
+    it.each([
+      [{ mfaTokenExpired: true }, 401, 'MFA_EXPIRED'],
+      [{ emailCodeRateLimited: true }, 429, 'RATE_LIMITED'],
+      [{ mfaMethods: ['TOTP'] }, 400, 'METHOD_NOT_ALLOWED'],
+    ] as const)('auth errors %j become %i %s', async (extra, status, code) => {
+      await setup({ role: 'ADMIN', mfa: true, mfaMethods: ['TOTP', 'EMAIL'], ...extra });
+      const l = await login();
+      const res = await emailCode(cookieOf(l, 'admin_mfa')!.value);
+      expect(res.statusCode).toBe(status);
+      expect(res.json()).toEqual({ code });
     });
   });
 });

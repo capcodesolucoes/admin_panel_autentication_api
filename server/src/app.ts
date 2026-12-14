@@ -31,7 +31,29 @@ const API = '/admin/api/';
 const ADMIN = '/admin/';
 const CSP =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
-const CSRF_EXEMPT = new Set(['/admin/api/session/login', '/admin/api/session/mfa']);
+/** POST routes reachable without a session (and so without CSRF), matched on the routed path. */
+const CSRF_EXEMPT = new Set(['/admin/api/session/login', '/admin/api/session/mfa', '/admin/api/session/mfa/email-code']);
+/** The only routes a restricted (mfa_enrollment) session may use; everything else is MFA_REQUIRED. */
+const ENROLLMENT_ROUTES = new Set([
+  'GET /admin/api/session',
+  'HEAD /admin/api/session',
+  'DELETE /admin/api/session',
+  'POST /admin/api/session/mfa-setup',
+  'POST /admin/api/session/mfa-setup/verify',
+]);
+const HSTS = 'max-age=31536000';
+
+/** Attributes shared by every cookie the BFF sets and clears. */
+export const COOKIE_BASE = { httpOnly: true, secure: true, sameSite: 'strict' as const, path: '/admin' };
+
+/**
+ * True when the request targets the BFF API, judged on both the raw URL and the route that the
+ * router actually matched (it decodes `%61` etc.), so an encoded path cannot dodge the gate.
+ */
+function isApiRequest(req: FastifyRequest): boolean {
+  const raw = req.url.split('?')[0] ?? '';
+  return raw.startsWith(API) || (req.routeOptions.url ?? '').startsWith(API);
+}
 
 export function requestContext(req: FastifyRequest): RequestContext {
   const xff = req.headers['x-forwarded-for'];
@@ -44,7 +66,19 @@ export function requestContext(req: FastifyRequest): RequestContext {
 }
 
 export function clearSessionCookie(reply: FastifyReply) {
-  reply.clearCookie(SESSION_COOKIE, { path: '/admin' });
+  reply.clearCookie(SESSION_COOKIE, COOKIE_BASE);
+}
+
+export function clearMfaCookie(reply: FastifyReply) {
+  reply.clearCookie(MFA_COOKIE, COOKIE_BASE);
+}
+
+/** The gated session of this request; when absent (should never happen) answers 401 and returns null. */
+export function requireSession(req: FastifyRequest, reply: FastifyReply): Session | null {
+  if (req.adminSession) return req.adminSession;
+  clearSessionCookie(reply);
+  reply.code(401).send({ code: 'SESSION_EXPIRED' });
+  return null;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -73,13 +107,20 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.register(cookie);
   app.decorateRequest('adminSession', null);
 
-  app.addHook('onRequest', async (req, reply) => {
-    const path = req.url.split('?')[0] ?? '';
-    if (!path.startsWith(API)) return;
-    const method = req.method;
-    const isLoginOrMfa = CSRF_EXEMPT.has(path);
+  // Never echo internal error messages; client errors (bad JSON, too large...) get a bare code.
+  app.setErrorHandler((err: Error & { statusCode?: number; code?: string }, req, reply) => {
+    const status = err.statusCode ?? 500;
+    if (status >= 400 && status < 500) return reply.code(status).send({ code: 'BAD_REQUEST' });
+    req.log.error({ errType: err.name, errCode: err.code }, 'unexpected error');
+    return reply.code(500).send({ code: 'INTERNAL_ERROR' });
+  });
 
-    if (isLoginOrMfa) return;
+  app.addHook('onRequest', async (req, reply) => {
+    if (!isApiRequest(req)) return;
+    const method = req.method;
+    const routed = req.routeOptions.url ?? '';
+
+    if (method === 'POST' && CSRF_EXEMPT.has(routed)) return;
 
     const sid = req.cookies[SESSION_COOKIE];
     const session = sid ? await store.get(sid, now()) : null;
@@ -89,7 +130,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     }
     req.adminSession = { ...session, id: sid };
 
-    if (session.state === 'mfa_enrollment' && path.startsWith('/admin/api/auth/')) {
+    if (session.state === 'mfa_enrollment' && !ENROLLMENT_ROUTES.has(`${method} ${routed}`)) {
       return reply.code(403).send({ code: 'MFA_REQUIRED' });
     }
 
@@ -103,8 +144,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     await store.touch(sid, now());
   });
 
-  // Security headers: nosniff / no framing / no referrer everywhere; CSP only on HTML.
-  app.addHook('onSend', async (_req, reply, payload) => {
+  // Security headers: HSTS / nosniff / no framing / no referrer everywhere; no-store on the API; CSP only on HTML.
+  app.addHook('onSend', async (req, reply, payload) => {
+    reply.header('strict-transport-security', HSTS);
+    if (isApiRequest(req)) reply.header('cache-control', 'no-store');
     reply.header('x-content-type-options', 'nosniff');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');

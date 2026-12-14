@@ -79,6 +79,33 @@ describe('proxy', () => {
     expect(upstream()).toHaveLength(1);
   });
 
+  it('PATCH /users/:id from the browser is sent upstream as PUT /users/:id (auth has no PATCH)', async () => {
+    const { call, upstream } = await setup();
+    const res = await call('PATCH', '/admin/api/auth/users/u1', { payload: { role: 'ADMIN' } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id: 'u1', role: 'ADMIN' });
+    const [c] = upstream();
+    expect(c.method).toBe('PUT');
+    expect(c.path).toBe('/authentication_api/api/v1/users/u1');
+    expect(c.body).toEqual({ role: 'ADMIN' });
+  });
+
+  it('PUT /users/:id from the browser is not allowed (only the PATCH facade is)', async () => {
+    const { call, upstream } = await setup();
+    const res = await call('PUT', '/admin/api/auth/users/u1', { payload: { role: 'ADMIN' } });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ code: 'NOT_ALLOWED' });
+    expect(upstream()).toHaveLength(0);
+  });
+
+  it('HEAD on the proxy is not allowed and auth is not called', async () => {
+    const { call, upstream } = await setup();
+    const res = await call('HEAD', '/admin/api/auth/users');
+    expect(res.statusCode).toBe(404);
+    expect(upstream()).toHaveLength(0);
+  });
+
+
   it('401 from auth triggers one refresh and a retry with the new token; tokens are updated in the store', async () => {
     const { call, upstream, sid } = await setup({ role: 'ADMIN', mfa: true, expireLoginTokens: true });
     const before = (await H.store.get(sid, H.h.clock))!;

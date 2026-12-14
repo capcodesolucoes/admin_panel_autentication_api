@@ -4,7 +4,7 @@ import { buildApp } from '../src/app.js';
 import { AuthClient } from '../src/auth-client.js';
 import { loadConfig } from '../src/config.js';
 import { MemorySessionStore } from '../src/session/memory-store.js';
-import { startFakeAuth, type FakeAuthOptions } from './fake-auth.js';
+import { PASSWORD, startFakeAuth, type FakeAuthOptions } from './fake-auth.js';
 
 export async function makeHarness(opts: FakeAuthOptions, logLevel = 'info') {
   const fake = await startFakeAuth(opts);
@@ -35,7 +35,7 @@ export async function makeHarness(opts: FakeAuthOptions, logLevel = 'info') {
     const l = await app.inject({
       method: 'POST',
       url: '/admin/api/session/login',
-      payload: { email: 'admin@example.com', password: 'secret' },
+      payload: { email: 'admin@example.com', password: PASSWORD },
     });
     const mfa = l.cookies.find((c) => c.name === 'admin_mfa')!;
     const res = await app.inject({
@@ -52,7 +52,7 @@ export async function makeHarness(opts: FakeAuthOptions, logLevel = 'info') {
     const l = await app.inject({
       method: 'POST',
       url: '/admin/api/session/login',
-      payload: { email: 'admin@example.com', password: 'secret' },
+      payload: { email: 'admin@example.com', password: PASSWORD },
     });
     return { sid: l.cookies.find((c) => c.name === 'admin_session')!.value, csrf: l.json().csrfToken as string };
   }

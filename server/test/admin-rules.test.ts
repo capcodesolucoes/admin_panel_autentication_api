@@ -20,7 +20,8 @@ async function setup(opts: FakeAuthOptions = {}, logLevel = 'info') {
   return { call, upstream, sid };
 }
 
-const patchCalls = (u: { method: string }[]) => u.filter((c) => c.method === 'PATCH');
+// The browser PATCHes /admin/api/auth/users/:id; auth only has PUT /users/:id (user.routes.ts).
+const putCalls = (u: { method: string }[]) => u.filter((c) => c.method === 'PUT');
 
 describe('admin rules', () => {
   it('demoting yourself returns 409 SELF_DEMOTION and auth PATCH is not called', async () => {
@@ -36,21 +37,21 @@ describe('admin rules', () => {
     const res = await call('PATCH', '/admin/api/auth/users/u2', { role: 'USER' });
     expect(res.statusCode).toBe(409);
     expect(res.json()).toEqual({ code: 'LAST_ADMIN' });
-    expect(patchCalls(upstream())).toHaveLength(0);
+    expect(putCalls(upstream())).toHaveLength(0);
   });
 
   it('demoting another admin when there are two is forwarded', async () => {
     const { call, upstream } = await setup({ admins: ['user-1', 'u2'] });
     const res = await call('PATCH', '/admin/api/auth/users/u2', { role: 'USER' });
     expect(res.statusCode).toBe(200);
-    expect(patchCalls(upstream())).toHaveLength(1);
+    expect(putCalls(upstream())).toHaveLength(1);
   });
 
   it('setting USER on a non-admin is forwarded even with a single admin', async () => {
     const { call, upstream } = await setup({ admins: ['user-1'] });
     const res = await call('PATCH', '/admin/api/auth/users/u9', { role: 'USER' });
     expect(res.statusCode).toBe(200);
-    expect(patchCalls(upstream())).toHaveLength(1);
+    expect(putCalls(upstream())).toHaveLength(1);
   });
 
   it('admin list failure returns 502 UPSTREAM_ERROR and does not PATCH', async () => {
@@ -58,15 +59,44 @@ describe('admin rules', () => {
     const res = await call('PATCH', '/admin/api/auth/users/u2', { role: 'USER' });
     expect(res.statusCode).toBe(502);
     expect(res.json()).toEqual({ code: 'UPSTREAM_ERROR' });
-    expect(patchCalls(upstream())).toHaveLength(0);
+    expect(putCalls(upstream())).toHaveLength(0);
   });
 
   it('promoting to ADMIN is forwarded without checks', async () => {
     const { call, upstream } = await setup({ admins: ['user-1'] });
     const res = await call('PATCH', '/admin/api/auth/users/u9', { role: 'ADMIN' });
     expect(res.statusCode).toBe(200);
-    expect(upstream().map((c) => c.method)).toEqual(['PATCH']);
+    expect(upstream().map((c) => c.method)).toEqual(['PUT']);
   });
+
+  it('the LAST_ADMIN guard counts only ACTIVE admins', async () => {
+    const { call, upstream } = await setup({ admins: ['u2', { id: 'u3', status: 'INACTIVE' }] });
+    const res = await call('PATCH', '/admin/api/auth/users/u2', { role: 'USER' });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ code: 'LAST_ADMIN' });
+    expect(putCalls(upstream())).toHaveLength(0);
+    const list = upstream().find((c) => c.method === 'GET')!;
+    expect(new URL(list.path, 'http://x').searchParams.get('status')).toBe('ACTIVE');
+    expect(new URL(list.path, 'http://x').searchParams.get('role')).toBe('ADMIN');
+  });
+
+  it('demoting an INACTIVE admin is forwarded even with a single active admin', async () => {
+    const { call, upstream } = await setup({ admins: ['user-1', { id: 'u3', status: 'INACTIVE' }] });
+    const res = await call('PATCH', '/admin/api/auth/users/u3', { role: 'USER' });
+    expect(res.statusCode).toBe(200);
+    expect(putCalls(upstream())).toHaveLength(1);
+  });
+
+  it.each([[{}], [{ role: 'SUPER' }], [{ role: null }], [{ role: 'admin' }], [[]], [{ role: 'ADMIN', name: 'x' }]])(
+    'role change body %j is rejected with 400 ROLE_ONLY and auth is not called',
+    async (body) => {
+      const { call, upstream } = await setup({ admins: ['user-1', 'u2'] });
+      const res = await call('PATCH', '/admin/api/auth/users/u2', body);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ code: 'ROLE_ONLY' });
+      expect(upstream()).toHaveLength(0);
+    },
+  );
 
   it('client secret in POST /client-apps response is returned once and never appears in any log sink', async () => {
     const { call, sid } = await setup({}, 'trace');

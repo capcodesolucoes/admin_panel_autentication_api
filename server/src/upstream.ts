@@ -9,6 +9,27 @@ export interface UpstreamDeps {
   now?: () => Date;
 }
 
+/**
+ * 401 codes that mean "this access token no longer works" (auth middlewares/auth.middleware.ts and
+ * the domain error map in src/app.ts). Any other 401 (e.g. MFA_CODE_INVALID) is a real answer from
+ * the route and is handed back to the caller untouched.
+ */
+const TOKEN_401_CODES = new Set([
+  'MISSING_TOKEN',
+  'INVALID_TOKEN',
+  'TOKEN_EXPIRED',
+  'TOKEN_REVOKED',
+  'SESSION_REVOKED',
+  'USER_INACTIVE',
+]);
+
+/** True for a 401 about the access token. A 401 without a code is treated as one (fail closed). */
+export function isTokenRejection(res: AuthResponse): boolean {
+  if (res.status !== 401) return false;
+  const code = (res.body as { code?: unknown } | null)?.code;
+  return typeof code !== 'string' || TOKEN_401_CODES.has(code);
+}
+
 /** In-flight refreshes by session id, so concurrent 401s share one (refresh tokens rotate). */
 const inflight = new Map<string, Promise<boolean>>();
 
@@ -50,9 +71,14 @@ export async function callWithRefresh(
   reply: FastifyReply,
   call: (accessToken: string) => Promise<AuthResponse>,
 ): Promise<AuthResponse | null> {
-  const session = req.adminSession!;
+  const session = req.adminSession;
+  if (!session) {
+    clearSessionCookie(reply);
+    reply.code(401).send({ code: 'SESSION_EXPIRED' });
+    return null;
+  }
   const first = await call(session.accessToken);
-  if (first.status !== 401) return first;
+  if (!isTokenRejection(first)) return first;
 
   if (!(await refreshTokens(deps, session, req))) {
     await expireSession(deps, session, reply);
@@ -65,9 +91,26 @@ export async function callWithRefresh(
   }
   req.adminSession = { ...fresh, id: session.id };
   const second = await call(fresh.accessToken);
-  if (second.status === 401) {
+  if (isTokenRejection(second)) {
     await expireSession(deps, session, reply);
     return null;
   }
   return second;
+}
+
+/**
+ * Revokes the session upstream (POST /auth/logout). If the access token has expired, refreshes once
+ * and revokes with the new pair. Never throws; the caller destroys the local session regardless.
+ */
+export async function revokeUpstream(deps: UpstreamDeps, session: Session, req: FastifyRequest): Promise<void> {
+  const ctx = requestContext(req);
+  try {
+    const res = await deps.auth.logout(session.accessToken, session.refreshToken, ctx);
+    if (!isTokenRejection(res)) return;
+    if (!(await refreshTokens(deps, session, req))) return;
+    const fresh = await deps.store.get(session.id, (deps.now ?? (() => new Date()))());
+    if (fresh) await deps.auth.logout(fresh.accessToken, fresh.refreshToken, ctx);
+  } catch {
+    /* best effort */
+  }
 }
