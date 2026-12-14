@@ -8,6 +8,8 @@ import { PgSessionStore, runMigrations } from './session/pg-store.js';
 async function main() {
   const config = loadConfig(process.env);
   const pool = new pg.Pool(poolConfig(config.databaseUrl));
+  // Idle clients can error (e.g. DB restart); without a listener that crashes the process.
+  pool.on('error', (err) => console.error('pg pool error:', err.message));
   await runMigrations(pool);
 
   const store = new PgSessionStore(pool, config.sessionKey, config.idleMinutes, config.absoluteHours);

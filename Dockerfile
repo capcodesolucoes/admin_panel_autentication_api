@@ -18,7 +18,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY web/package.json web/
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev -w server --include-workspace-root
 
 FROM node:22-alpine
 ENV NODE_ENV=production \

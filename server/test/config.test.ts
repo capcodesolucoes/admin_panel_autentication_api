@@ -29,3 +29,13 @@ describe('loadConfig', () => {
     expect(c.sessionKey).toHaveLength(32);
   });
 });
+
+describe('TRUSTED_PROXY_CIDRS', () => {
+  it('defaults to empty', () => {
+    expect(loadConfig(base).trustedProxyCidrs).toEqual([]);
+  });
+  it('parses a comma-separated list, trimmed', () => {
+    const c = loadConfig({ ...base, TRUSTED_PROXY_CIDRS: ' 172.30.0.0/24 , 10.0.0.1,, ' });
+    expect(c.trustedProxyCidrs).toEqual(['172.30.0.0/24', '10.0.0.1']);
+  });
+});

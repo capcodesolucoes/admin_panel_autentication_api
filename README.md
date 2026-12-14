@@ -15,13 +15,14 @@ Monorepo npm workspaces:
 | `DATABASE_URL` | sim | - | Postgres 16, ex. `postgres://user:pass@host:5432/db?sslmode=require` |
 | `SESSION_KEY` | sim | - | 64 caracteres hex (32 bytes) para cifrar tokens. Gere com `openssl rand -hex 32` |
 | `PORT` | não | `3200` | Porta HTTP |
+| `TRUSTED_PROXY_CIDRS` | não | vazio | CIDRs/IPs de proxies confiáveis, separados por vírgula. Vazio = não confiar em `X-Forwarded-For`. O compose define `172.30.0.0/24` |
 | `STATIC_DIR` | não | `./public` (`/app/public` na imagem) | Diretório do build do `web` |
 | `SESSION_IDLE_MINUTES` | não | `30` | Expiração por inatividade |
 | `SESSION_ABSOLUTE_HOURS` | não | `8` | Expiração absoluta desde o login |
 
 `sslmode=require` na `DATABASE_URL` criptografa a conexão sem verificar a CA (certificado autoassinado do homolog); o `pg` recente trataria `require` como `verify-full`, por isso o servidor acrescenta `uselibpqcompat=true` (ver `server/src/db.ts`).
 
-O servidor confia no proxy (`trustProxy: true`): ele só é alcançável pelo nginx na rede `app`, que envia `X-Forwarded-For` e `X-Forwarded-Proto`.
+`req.ip` só usa `X-Forwarded-For` de proxies em `TRUSTED_PROXY_CIDRS` (percorre da direita e para no primeiro hop não confiável). O cabeçalho recebido é repassado à auth sem alteração; a auth aplica a própria lista de proxies confiáveis.
 
 ## Desenvolvimento local
 

@@ -6,6 +6,8 @@ export interface Config {
   idleMinutes: number;
   absoluteHours: number;
   staticDir: string;
+  /** CIDRs/IPs of proxies whose X-Forwarded-For is trusted for req.ip; empty = trust none. */
+  trustedProxyCidrs: string[];
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -47,5 +49,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     idleMinutes: positiveInt(env, 'SESSION_IDLE_MINUTES', 30),
     absoluteHours: positiveInt(env, 'SESSION_ABSOLUTE_HOURS', 8),
     staticDir: env.STATIC_DIR || './public',
+    trustedProxyCidrs: (env.TRUSTED_PROXY_CIDRS ?? '')
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean),
   };
 }

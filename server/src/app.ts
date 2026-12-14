@@ -37,6 +37,7 @@ export function requestContext(req: FastifyRequest): RequestContext {
   const xff = req.headers['x-forwarded-for'];
   const ua = req.headers['user-agent'];
   return {
+    // Verbatim: auth applies its own TRUSTED_PROXY_CIDRS walk. Never rebuilt from the leftmost entry.
     forwardedFor: (Array.isArray(xff) ? xff.join(', ') : xff) || req.ip,
     userAgent: typeof ua === 'string' ? ua : undefined,
   };
@@ -64,10 +65,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           ],
         };
 
-  // nginx (same docker network) terminates the hop from CloudFront and sets X-Forwarded-For /
-  // X-Forwarded-Proto. The service is only reachable through nginx on the private `app`
-  // network, so trusting the proxy chain is safe and makes req.ip reflect the client.
-  const app = Fastify({ logger, trustProxy: true });
+  // req.ip walks X-Forwarded-For from the right and stops at the first hop outside
+  // TRUSTED_PROXY_CIDRS (compose: 172.30.0.0/24), so client-supplied leftmost entries are
+  // ignored. With no CIDRs configured nothing is trusted and req.ip is the socket peer.
+  const trustProxy = config.trustedProxyCidrs.length > 0 ? config.trustedProxyCidrs : false;
+  const app = Fastify({ logger, trustProxy });
   app.register(cookie);
   app.decorateRequest('adminSession', null);
 
