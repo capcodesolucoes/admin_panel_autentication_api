@@ -209,7 +209,7 @@ describe('session routes', () => {
       }
     });
 
-    it('active session reaches the /admin/api/auth placeholder (404 NOT_ALLOWED)', async () => {
+    it('active session reaches the /admin/api/auth proxy (unlisted route: 404 NOT_ALLOWED)', async () => {
       const { session } = await fullLogin();
       const res = await app.inject({ method: 'GET', url: '/admin/api/auth/anything', cookies: { admin_session: session.value } });
       expect(res.statusCode).toBe(404);
@@ -301,6 +301,120 @@ describe('session routes', () => {
         headers: { 'x-csrf-token': 'c' },
       });
       expect(res.statusCode).toBe(403);
+    });
+  });
+
+  describe('review fixes', () => {
+    it('(a) does not touch the session when MFA_REQUIRED or CSRF checks fail', async () => {
+      await setup({ role: 'ADMIN', mfa: false });
+      const l = await login();
+      const sid = cookieOf(l, 'admin_session')!.value;
+      const csrf = l.json().csrfToken as string;
+      const t0 = (await store.get(sid, clock))!.lastSeenAt;
+      clock = new Date(clock.getTime() + 10 * 60_000);
+      const mfaReq = await app.inject({
+        method: 'GET',
+        url: '/admin/api/auth/admin/applications',
+        cookies: { admin_session: sid },
+      });
+      expect(mfaReq.json()).toEqual({ code: 'MFA_REQUIRED' });
+      const badCsrf = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup',
+        cookies: { admin_session: sid },
+        headers: { 'x-csrf-token': 'wrong' },
+      });
+      expect(badCsrf.json()).toEqual({ code: 'CSRF' });
+      expect((await store.get(sid, clock))!.lastSeenAt).toEqual(t0);
+      const ok = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup',
+        cookies: { admin_session: sid },
+        headers: { 'x-csrf-token': csrf },
+      });
+      expect(ok.statusCode).toBe(200);
+      expect((await store.get(sid, clock))!.lastSeenAt).toEqual(clock);
+    });
+
+    it('(b) malformed JWT on login returns 502 UPSTREAM_ERROR, logs the upstream session out, no cookie', async () => {
+      await setup({ role: 'ADMIN', mfa: false, malformedJwt: true });
+      const res = await login();
+      expect(res.statusCode).toBe(502);
+      expect(res.json()).toEqual({ code: 'UPSTREAM_ERROR' });
+      expect(cookieOf(res, 'admin_session')).toBeUndefined();
+      expect(fake.calls.some((c) => c.path.endsWith('/auth/logout'))).toBe(true);
+    });
+
+    it('(b) malformed JWT on mfa verify returns 502 UPSTREAM_ERROR and logs out', async () => {
+      await setup({ role: 'ADMIN', mfa: true, malformedJwt: true });
+      const l = await login();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa',
+        payload: { code: '123456', method: 'TOTP' },
+        cookies: { admin_mfa: cookieOf(l, 'admin_mfa')!.value },
+      });
+      expect(res.statusCode).toBe(502);
+      expect(res.json()).toEqual({ code: 'UPSTREAM_ERROR' });
+      expect(cookieOf(res, 'admin_session')).toBeUndefined();
+      expect(fake.calls.some((c) => c.path.endsWith('/auth/logout'))).toBe(true);
+    });
+
+    it('(c) mfa-setup refreshes on 401 and retries', async () => {
+      await setup({ role: 'ADMIN', mfa: false, expireLoginTokens: true });
+      const l = await login();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup',
+        cookies: { admin_session: cookieOf(l, 'admin_session')!.value },
+        headers: { 'x-csrf-token': l.json().csrfToken },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(fake.calls.filter((c) => c.path.endsWith('/auth/refresh'))).toHaveLength(1);
+    });
+
+    it('(c) mfa-setup/verify refreshes on 401 and retries', async () => {
+      await setup({ role: 'ADMIN', mfa: false, expireLoginTokens: true });
+      const l = await login();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup/verify',
+        payload: { code: '123456' },
+        cookies: { admin_session: cookieOf(l, 'admin_session')!.value },
+        headers: { 'x-csrf-token': l.json().csrfToken },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().recoveryCodes).toHaveLength(10);
+    });
+
+    it('(c) mfa-setup/verify that still ends in 401 returns 401 SESSION_EXPIRED, never INVALID_CODE', async () => {
+      await setup({ role: 'ADMIN', mfa: false, alwaysUnauthorized: true });
+      const l = await login();
+      const sid = cookieOf(l, 'admin_session')!.value;
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup/verify',
+        payload: { code: '123456' },
+        cookies: { admin_session: sid },
+        headers: { 'x-csrf-token': l.json().csrfToken },
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toEqual({ code: 'SESSION_EXPIRED' });
+      expect(await store.get(sid, clock)).toBeNull();
+    });
+
+    it('(c) INVALID_CODE stays for upstream 400', async () => {
+      await setup({ role: 'ADMIN', mfa: false });
+      const l = await login();
+      const res = await app.inject({
+        method: 'POST',
+        url: '/admin/api/session/mfa-setup/verify',
+        payload: { code: '000000' },
+        cookies: { admin_session: cookieOf(l, 'admin_session')!.value },
+        headers: { 'x-csrf-token': l.json().csrfToken },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toEqual({ code: 'INVALID_CODE' });
     });
   });
 });

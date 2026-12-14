@@ -5,6 +5,7 @@ import { readClaims } from '../claims.js';
 import type { Config } from '../config.js';
 import { newSessionId, openToken, sealToken } from '../crypto.js';
 import type { SessionState, SessionStore } from '../session/store.js';
+import { callWithRefresh } from '../upstream.js';
 
 interface Deps {
   config: Config;
@@ -46,6 +47,15 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
     }
   };
 
+  /** Claims of an upstream token, or null if it is not a readable JWT. */
+  function safeClaims(accessToken: string) {
+    try {
+      return readClaims(accessToken);
+    } catch {
+      return null;
+    }
+  }
+
   async function openSession(
     reply: FastifyReply,
     state: SessionState,
@@ -81,7 +91,11 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
     if (res.body?.type !== 'authenticated') return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
 
     const { accessToken, refreshToken } = res.body;
-    const claims = readClaims(accessToken);
+    const claims = safeClaims(accessToken);
+    if (!claims) {
+      await bestEffortLogout(accessToken);
+      return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
+    }
     if (claims.role !== 'ADMIN') {
       await bestEffortLogout(accessToken);
       return reply.code(403).send({ code: 'NOT_ADMIN' });
@@ -125,8 +139,12 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
     if (res.body?.type !== 'authenticated') return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
 
     const { accessToken, refreshToken } = res.body;
-    const claims = readClaims(accessToken);
     reply.clearCookie(MFA_COOKIE, { path: '/admin' });
+    const claims = safeClaims(accessToken);
+    if (!claims) {
+      await bestEffortLogout(accessToken);
+      return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
+    }
     if (claims.role !== 'ADMIN' || !claims.amr.includes('mfa')) {
       await bestEffortLogout(accessToken);
       return reply.code(403).send({ code: 'NOT_ADMIN' });
@@ -157,12 +175,8 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/admin/api/session/mfa-setup', async (req, reply) => {
     const s = req.adminSession!;
     if (s.state !== 'mfa_enrollment') return reply.code(403).send({ code: 'NOT_ENROLLMENT' });
-    const res = await auth.mfaSetup(s.accessToken, requestContext(req));
-    if (res.status === 401) {
-      await store.destroy(s.id);
-      clearSessionCookie(reply);
-      return reply.code(401).send({ code: 'SESSION_EXPIRED' });
-    }
+    const res = await callWithRefresh({ auth, store }, req, reply, (t) => auth.mfaSetup(t, requestContext(req)));
+    if (!res) return reply;
     if (res.status !== 200 || typeof res.body?.qrCodeUrl !== 'string') {
       return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
     }
@@ -174,16 +188,18 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
     if (s.state !== 'mfa_enrollment') return reply.code(403).send({ code: 'NOT_ENROLLMENT' });
     const code = str(((req.body ?? {}) as Record<string, unknown>).code);
     if (!code) return reply.code(400).send({ code: 'BAD_REQUEST' });
-    const res = await auth.mfaVerifySetup(s.accessToken, code, requestContext(req));
+    const res = await callWithRefresh({ auth, store }, req, reply, (t) =>
+      auth.mfaVerifySetup(t, code, requestContext(req)),
+    );
+    if (!res) return reply;
     if (res.status === 200 && Array.isArray(res.body?.recoveryCodes)) {
       // The auth-api revokes the user's sessions; ours is useless now.
       await store.destroy(s.id);
       clearSessionCookie(reply);
       return { recoveryCodes: res.body.recoveryCodes };
     }
-    if (res.status === 400 || res.status === 401 || res.status === 429) {
-      return reply.code(res.status === 401 ? 400 : res.status).send({ code: 'INVALID_CODE' });
-    }
+    if (res.status === 400 || res.status === 422) return reply.code(400).send({ code: 'INVALID_CODE' });
+    if (res.status === 429) return reply.code(429).send({ code: 'RATE_LIMITED' });
     return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
   });
 }

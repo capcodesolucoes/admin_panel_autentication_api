@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import type { AuthClient, RequestContext } from './auth-client.js';
 import type { Config } from './config.js';
 import { safeEqual } from './crypto.js';
+import { registerProxyRoutes } from './routes/proxy.js';
 import { registerSessionRoutes } from './routes/session.js';
 import type { Session, SessionStore } from './session/store.js';
 
@@ -76,7 +77,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       clearSessionCookie(reply);
       return reply.code(401).send({ code: 'SESSION_EXPIRED' });
     }
-    await store.touch(sid, now());
     req.adminSession = { ...session, id: sid };
 
     if (session.state === 'mfa_enrollment' && path.startsWith('/admin/api/auth/')) {
@@ -89,12 +89,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         return reply.code(403).send({ code: 'CSRF' });
       }
     }
+
+    await store.touch(sid, now());
   });
 
   registerSessionRoutes(app, { config, store, auth: deps.auth, now });
 
-  // Placeholder: Task 4 replaces this with the real proxy.
-  app.all('/admin/api/auth/*', async (_req, reply) => reply.code(404).send({ code: 'NOT_ALLOWED' }));
+  registerProxyRoutes(app, { auth: deps.auth, store });
 
   return app;
 }

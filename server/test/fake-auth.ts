@@ -19,12 +19,21 @@ export interface FakeAuthOptions {
   verifyRole?: 'ADMIN' | 'USER';
   /** login with this email answers 423 / 429 */
   lockedEmail?: string;
+  /** tokens issued by login/mfa verify are rejected (401) on protected routes; refreshed ones work */
+  expireLoginTokens?: boolean;
+  /** protected routes always answer 401, even with a refreshed token */
+  alwaysUnauthorized?: boolean;
+  /** POST /auth/refresh answers 401 */
+  refreshFails?: boolean;
+  /** login/mfa verify return an access token that is not a JWT */
+  malformedJwt?: boolean;
 }
 
 const P = '/authentication_api/api/v1';
 
+let seq = 0;
 function jwt(role: string, amr: string[]): string {
-  return new UnsecuredJWT({ email: 'admin@example.com', role, amr })
+  return new UnsecuredJWT({ email: 'admin@example.com', role, amr, n: ++seq })
     .setSubject('user-1')
     .setExpirationTime('15m')
     .encode();
@@ -43,9 +52,17 @@ export async function startFakeAuth(opts: FakeAuthOptions = {}) {
     });
   });
   const user = { id: 'user-1', name: 'Admin', email: 'admin@example.com', role, emailVerified: true };
+  const refreshed = new Set<string>();
+  /** true when the request must be answered 401 */
+  const unauthorized = (req: { headers: Record<string, unknown> }) => {
+    if (opts.alwaysUnauthorized) return true;
+    if (!opts.expireLoginTokens) return false;
+    const tok = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+    return !refreshed.has(tok);
+  };
   const authenticated = (r: string, amr: string[]) => ({
     type: 'authenticated',
-    accessToken: jwt(r, amr),
+    accessToken: opts.malformedJwt ? 'not-a-jwt' : jwt(r, amr),
     refreshToken: 'refresh-1',
     user: { ...user, role: r },
   });
@@ -63,13 +80,33 @@ export async function startFakeAuth(opts: FakeAuthOptions = {}) {
     if (b.mfaToken !== 'mfa-token-1' || b.code !== '123456') return reply.code(401).send({ message: 'bad code' });
     return authenticated(opts.verifyRole ?? role, opts.verifyAmr ?? ['pwd', 'mfa']);
   });
-  app.post(`${P}/auth/refresh`, async () => ({ accessToken: jwt(role, ['pwd', 'mfa']), refreshToken: 'refresh-2' }));
+  app.post(`${P}/auth/refresh`, async (_req, reply) => {
+    if (opts.refreshFails) return reply.code(401).send({ message: 'invalid refresh' });
+    const accessToken = jwt(role, ['pwd', 'mfa']);
+    refreshed.add(accessToken);
+    return { accessToken, refreshToken: 'refresh-2' };
+  });
   app.post(`${P}/auth/logout`, async (_req, reply) => reply.code(204).send());
-  app.post(`${P}/auth/mfa/setup`, async () => ({ method: 'TOTP', qrCodeUrl: 'otpauth://totp/x?secret=ABC' }));
+  app.post(`${P}/auth/mfa/setup`, async (req, reply) => {
+    if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
+    return { method: 'TOTP', qrCodeUrl: 'otpauth://totp/x?secret=ABC' };
+  });
   app.post(`${P}/auth/mfa/verify-setup`, async (req, reply) => {
+    if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
     const b = req.body as { code: string };
     if (b.code !== '123456') return reply.code(400).send({ message: 'bad code' });
     return { recoveryCodes: Array.from({ length: 10 }, (_, i) => `rc-${i}`) };
+  });
+
+  // Generic protected routes (the allowlisted admin APIs).
+  app.route({
+    method: ['GET', 'POST', 'PATCH', 'DELETE'],
+    url: `${P}/*`,
+    handler: async (req, reply) => {
+      if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
+      if (req.headers['if-match'] === 'stale') return reply.code(412).send({ message: 'stale' });
+      return reply.header('etag', 'W/"v1"').send({ ok: true, path: req.url });
+    },
   });
 
   await app.listen({ port: 0, host: '127.0.0.1' });
