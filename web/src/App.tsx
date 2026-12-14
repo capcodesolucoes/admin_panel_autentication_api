@@ -3,6 +3,10 @@ import { Shell } from './layout/Shell';
 import { LoginPage } from './pages/LoginPage';
 import { MfaEnrollPage } from './pages/MfaEnrollPage';
 import { MfaPage } from './pages/MfaPage';
+import { ApplicationForm } from './pages/applications/ApplicationForm';
+import { ApplicationsPage } from './pages/applications/ApplicationsPage';
+import { ProductForm } from './pages/products/ProductForm';
+import { ProductsPage } from './pages/products/ProductsPage';
 import { SessionProvider, useSession } from './session';
 
 function RequireActive() {
@@ -17,10 +21,6 @@ function Placeholder({ title }: { title: string }) {
 }
 
 const SCREENS: [string, string][] = [
-  ['aplicacoes', 'Aplicações'],
-  ['aplicacoes/:id', 'Aplicação'],
-  ['produtos', 'Produtos'],
-  ['produtos/:id', 'Produto'],
   ['clientes-oauth', 'Clientes OAuth'],
   ['clientes-oauth/:id', 'Cliente OAuth'],
   ['administradores', 'Administradores'],
@@ -35,6 +35,10 @@ export function App() {
         <Route path="/login/mfa" element={<MfaPage />} />
         <Route path="/mfa/ativar" element={<MfaEnrollPage />} />
         <Route element={<RequireActive />}>
+          <Route path="aplicacoes" element={<ApplicationsPage />} />
+          <Route path="aplicacoes/:id" element={<ApplicationForm />} />
+          <Route path="produtos" element={<ProductsPage />} />
+          <Route path="produtos/:id" element={<ProductForm />} />
           {SCREENS.map(([path, title]) => (
             <Route key={path} path={path} element={<Placeholder title={title} />} />
           ))}
