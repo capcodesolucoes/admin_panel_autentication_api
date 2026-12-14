@@ -95,7 +95,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   registerSessionRoutes(app, { config, store, auth: deps.auth, now });
 
-  registerProxyRoutes(app, { auth: deps.auth, store });
+  registerProxyRoutes(app, { auth: deps.auth, store, now });
 
   return app;
 }

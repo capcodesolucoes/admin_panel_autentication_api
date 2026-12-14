@@ -126,4 +126,23 @@ describe('proxy', () => {
     expect(rs.map((r) => r.statusCode)).toEqual([200, 200]);
     expect(H.fake.calls.filter((c) => c.path.endsWith('/auth/refresh'))).toHaveLength(1);
   });
+
+  it('a request holding an already-rotated token reuses the stored tokens instead of refreshing again', async () => {
+    const { call, sid } = await setup({ role: 'ADMIN', mfa: true, expireLoginTokens: true });
+    const old = (await H.store.get(sid, H.h.clock))!;
+    expect((await call('GET', '/admin/api/auth/users')).statusCode).toBe(200);
+    // B was authenticated before A's refresh finished: its snapshot has the old tokens.
+    const realGet = H.store.get.bind(H.store);
+    let first = true;
+    H.store.get = async (id, now) => {
+      if (first) {
+        first = false;
+        return old;
+      }
+      return realGet(id, now);
+    };
+    const b = await call('GET', '/admin/api/auth/admin/products');
+    expect(b.statusCode).toBe(200);
+    expect(H.fake.calls.filter((c) => c.path.endsWith('/auth/refresh'))).toHaveLength(1);
+  });
 });

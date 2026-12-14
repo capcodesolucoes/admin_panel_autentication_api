@@ -6,6 +6,7 @@ import type { Session, SessionStore } from './session/store.js';
 export interface UpstreamDeps {
   auth: AuthClient;
   store: SessionStore;
+  now?: () => Date;
 }
 
 /** In-flight refreshes by session id, so concurrent 401s share one (refresh tokens rotate). */
@@ -15,6 +16,10 @@ async function refreshTokens(deps: UpstreamDeps, session: Session, req: FastifyR
   const running = inflight.get(session.id);
   if (running) return running;
   const p = (async () => {
+    // A refresh that already finished may have rotated the tokens after our snapshot was taken.
+    const stored = await deps.store.get(session.id, (deps.now ?? (() => new Date()))());
+    if (!stored) return false;
+    if (stored.accessToken !== session.accessToken || stored.refreshToken !== session.refreshToken) return true;
     const res = await deps.auth.refresh(session.refreshToken, requestContext(req));
     const accessToken = res.body?.accessToken;
     const refreshToken = res.body?.refreshToken;
@@ -53,7 +58,7 @@ export async function callWithRefresh(
     await expireSession(deps, session, reply);
     return null;
   }
-  const fresh = await deps.store.get(session.id, new Date());
+  const fresh = await deps.store.get(session.id, (deps.now ?? (() => new Date()))());
   if (!fresh) {
     await expireSession(deps, session, reply);
     return null;

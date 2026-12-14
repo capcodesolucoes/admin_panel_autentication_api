@@ -175,7 +175,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
   app.post('/admin/api/session/mfa-setup', async (req, reply) => {
     const s = req.adminSession!;
     if (s.state !== 'mfa_enrollment') return reply.code(403).send({ code: 'NOT_ENROLLMENT' });
-    const res = await callWithRefresh({ auth, store }, req, reply, (t) => auth.mfaSetup(t, requestContext(req)));
+    const res = await callWithRefresh({ auth, store, now }, req, reply, (t) => auth.mfaSetup(t, requestContext(req)));
     if (!res) return reply;
     if (res.status !== 200 || typeof res.body?.qrCodeUrl !== 'string') {
       return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
@@ -188,7 +188,7 @@ export function registerSessionRoutes(app: FastifyInstance, deps: Deps) {
     if (s.state !== 'mfa_enrollment') return reply.code(403).send({ code: 'NOT_ENROLLMENT' });
     const code = str(((req.body ?? {}) as Record<string, unknown>).code);
     if (!code) return reply.code(400).send({ code: 'BAD_REQUEST' });
-    const res = await callWithRefresh({ auth, store }, req, reply, (t) =>
+    const res = await callWithRefresh({ auth, store, now }, req, reply, (t) =>
       auth.mfaVerifySetup(t, code, requestContext(req)),
     );
     if (!res) return reply;
