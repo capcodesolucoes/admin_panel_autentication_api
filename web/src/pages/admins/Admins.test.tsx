@@ -68,4 +68,38 @@ describe('admins', () => {
     expect(await screen.findByText('É preciso manter ao menos um administrador.')).toBeInTheDocument();
     expect(screen.queryByText('Você não pode remover seu próprio acesso.')).not.toBeInTheDocument();
   });
+
+  it('shows "já é administrador" for a found user who is already admin', async () => {
+    setupApi({
+      'GET /admin/api/auth/users?role=ADMIN': () => page([ADMIN]),
+      'GET /admin/api/auth/users?search=ana%40x.com': () => page([ADMIN]),
+    });
+    const user = userEvent.setup();
+    renderAt('/administradores');
+    await screen.findByText('Ana Admin', { selector: 'td' });
+    await user.type(screen.getByLabelText('Buscar por e-mail'), 'ana@x.com');
+    await user.click(screen.getByRole('button', { name: 'Buscar' }));
+    const result = await screen.findByRole('region', { name: 'Resultado da busca' });
+    expect(within(result).getByText(/já é administrador/)).toBeInTheDocument();
+    expect(within(result).queryByRole('button', { name: 'Tornar administrador' })).not.toBeInTheDocument();
+  });
+
+  it('paginates the admin list with Anterior/Próxima', async () => {
+    const { calls } = setupApi({
+      'GET /admin/api/auth/users?role=ADMIN': () => ({ status: 200, body: { data: [ADMIN], total: 21, page: 1, limit: 20, totalPages: 2 } }),
+      'GET /admin/api/auth/users?role=ADMIN&page=2': () => ({
+        status: 200,
+        body: { data: [{ ...ADMIN, id: 'u9', name: 'Zed', email: 'zed@x.com' }], total: 21, page: 2, limit: 20, totalPages: 2 },
+      }),
+    });
+    const user = userEvent.setup();
+    renderAt('/administradores');
+    await screen.findByText('ana@x.com');
+    expect(screen.getByText(/Página 1 de 2 \(21 administradores\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Anterior' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Próxima' }));
+    expect(await screen.findByText('zed@x.com')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Próxima' })).toBeDisabled();
+    expect(calls.some((c) => c.key === 'GET /admin/api/auth/users?role=ADMIN&page=2')).toBe(true);
+  });
 });

@@ -11,6 +11,9 @@ interface UserItem {
 }
 interface UsersPage {
   data: UserItem[];
+  total: number;
+  page: number;
+  totalPages: number;
 }
 
 function changeError(e: unknown): string | null {
@@ -30,16 +33,23 @@ export function AdminsPage() {
   const [search, setSearch] = useState('');
   const [found, setFound] = useState<UserItem[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totals, setTotals] = useState({ total: 0, totalPages: 1 });
 
   const load = useCallback(async () => {
     try {
-      const { data } = await api<UsersPage>('GET', '/auth/users?role=ADMIN');
+      const { data } = await api<UsersPage>('GET', `/auth/users?role=ADMIN${page > 1 ? `&page=${page}` : ''}`);
+      if (data.data.length === 0 && page > 1) {
+        setPage(page - 1);
+        return;
+      }
       setAdmins(data.data);
+      setTotals({ total: data.total, totalPages: data.totalPages });
       setLoadError(null);
     } catch {
       setLoadError('Não foi possível carregar os administradores.');
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
     void load();
@@ -120,6 +130,19 @@ export function AdminsPage() {
             ))}
           </tbody>
         </table>
+      )}
+      {admins && totals.total > 0 && (
+        <nav aria-label="Paginação">
+          <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>
+            Anterior
+          </button>
+          <span>
+            Página {page} de {totals.totalPages} ({totals.total} administradores)
+          </span>
+          <button type="button" disabled={page >= totals.totalPages} onClick={() => setPage(page + 1)}>
+            Próxima
+          </button>
+        </nav>
       )}
 
       <h2>Adicionar administrador</h2>

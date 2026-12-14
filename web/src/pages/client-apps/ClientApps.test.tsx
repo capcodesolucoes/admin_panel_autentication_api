@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderAt, setupApi } from '../../test-utils';
@@ -100,5 +100,49 @@ describe('client apps', () => {
     expect(patch.ifMatch).toBe('"2"');
     expect(patch.body).toEqual({ name: 'Novo' });
     await waitFor(() => expect(screen.getByLabelText('Nome')).toHaveValue('Novo'));
+  });
+
+  it('a second submit while the secret dialog is open makes no second POST and focus goes to Copiar', async () => {
+    const { calls } = setupApi({
+      'POST /admin/api/auth/client-apps': () => ({ status: 201, body: { ...DETAIL, clientSecret: SECRET } }),
+    });
+    const user = userEvent.setup();
+    renderAt('/clientes-oauth/novo');
+    await user.type(await screen.findByLabelText('Nome'), 'Meu cliente');
+    await user.type(screen.getByLabelText('URLs de redirecionamento'), 'https://a.example.com/cb');
+    await user.click(screen.getByRole('button', { name: 'Criar' }));
+    await screen.findByText(SECRET);
+    expect(screen.getByRole('button', { name: 'Copiar' })).toHaveFocus();
+    expect(screen.getByRole('button', { name: 'Criar' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Criar' }));
+    fireEvent.submit(screen.getByRole('button', { name: 'Criar' }).closest('form')!);
+    expect(calls.filter((c) => c.key === 'POST /admin/api/auth/client-apps')).toHaveLength(1);
+    expect(screen.getByText(SECRET)).toBeInTheDocument();
+  });
+
+  it('a failed create leaves no secret and no dialog', async () => {
+    setupApi({ 'POST /admin/api/auth/client-apps': () => ({ status: 400, body: { code: 'BAD' } }) });
+    const user = userEvent.setup();
+    renderAt('/clientes-oauth/novo');
+    await user.type(await screen.findByLabelText('Nome'), 'Meu cliente');
+    await user.type(screen.getByLabelText('URLs de redirecionamento'), 'https://a.example.com/cb');
+    await user.click(screen.getByRole('button', { name: 'Criar' }));
+    expect(await screen.findByText('Dados inválidos. Revise os campos e tente novamente.')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('412 on edit shows the conflict notice', async () => {
+    setupApi({
+      'GET /admin/api/auth/client-apps/ca1': () => ({ status: 200, body: DETAIL, headers: { ETag: '"2"' } }),
+      'GET /admin/api/auth/client-apps/ca1/history': () => ({ status: 200, body: [] }),
+      'PATCH /admin/api/auth/client-apps/ca1': () => ({ status: 412, body: { code: 'PRECONDITION_FAILED' } }),
+    });
+    const user = userEvent.setup();
+    renderAt('/clientes-oauth/ca1');
+    const name = await screen.findByLabelText('Nome');
+    await user.clear(name);
+    await user.type(name, 'Xyz');
+    await user.click(screen.getByRole('button', { name: 'Salvar' }));
+    expect(await screen.findByText('Alguém alterou este registro. Recarregue para ver a versão atual.')).toBeInTheDocument();
   });
 });

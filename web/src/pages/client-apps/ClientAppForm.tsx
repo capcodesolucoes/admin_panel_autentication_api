@@ -131,6 +131,7 @@ export function ClientAppForm() {
 
   async function onSubmit(ev: FormEvent) {
     ev.preventDefault();
+    if (created) return;
     setSaved(false);
     setFormError(null);
     const errs = validate(values, creating);
@@ -192,7 +193,8 @@ export function ClientAppForm() {
       <h1>{creating ? 'Novo cliente' : `Cliente ${record!.name}`}</h1>
       {conflict && <ConflictNotice onReload={reload} />}
       {created && <SecretOnceDialog secret={created.secret} onClose={closeSecret} />}
-      <form onSubmit={onSubmit} noValidate>
+      <form onSubmit={onSubmit} noValidate inert={!!created}>
+        <fieldset disabled={!!created} className="bare">
         {!creating && <p>Client ID: <code>{record!.clientId}</code></p>}
         <Field id="name" label="Nome" error={errors.name}>
           <input id="name" value={values.name} onChange={set('name')} />
@@ -232,6 +234,7 @@ export function ClientAppForm() {
         <button type="submit" disabled={saving}>
           {creating ? 'Criar' : 'Salvar'}
         </button>
+        </fieldset>
       </form>
 
       {!creating && (
