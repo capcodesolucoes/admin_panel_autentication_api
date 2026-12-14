@@ -8,6 +8,8 @@ const LOGIN_ERRORS: Record<string, string> = {
   NOT_ADMIN: 'Acesso restrito a administradores.',
   ACCOUNT_LOCKED: 'Conta bloqueada temporariamente. Tente mais tarde.',
   RATE_LIMITED: 'Muitas tentativas. Aguarde e tente novamente.',
+  EMAIL_NOT_VERIFIED: 'Confirme seu e-mail antes de entrar.',
+  USER_INACTIVE: 'Usuário inativo.',
 };
 
 export function loginErrorMessage(e: unknown): string {

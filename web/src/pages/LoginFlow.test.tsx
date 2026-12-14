@@ -90,7 +90,10 @@ describe('login flow', () => {
     [401, 'INVALID_CREDENTIALS', 'E-mail ou senha inválidos.'],
     [423, 'ACCOUNT_LOCKED', 'Conta bloqueada temporariamente. Tente mais tarde.'],
     [429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde e tente novamente.'],
-  ])('maps %i to its message', async (status, code, message) => {
+    [429, 'ACCOUNT_LOCKED', 'Conta bloqueada temporariamente. Tente mais tarde.'],
+    [403, 'EMAIL_NOT_VERIFIED', 'Confirme seu e-mail antes de entrar.'],
+    [403, 'USER_INACTIVE', 'Usuário inativo.'],
+  ])('maps %i %s to its message', async (status, code, message) => {
     routes['POST /admin/api/session/login'] = () => ({ status, body: { code } });
     const user = userEvent.setup();
     renderAt('/login');
@@ -266,5 +269,75 @@ describe('enrollment errors', () => {
       'data:image/png;base64,BBBB',
     );
     expect(screen.queryByRole('button', { name: 'Tentar novamente' })).not.toBeInTheDocument();
+  });
+});
+
+describe('MFA code screen', () => {
+  async function toMfa(methods: string[]) {
+    routes['POST /admin/api/session/login'] = () => ({ status: 200, body: { state: 'mfa_required', methods } });
+    const user = userEvent.setup();
+    renderAt('/login');
+    await fillLogin(user);
+    await screen.findByRole('heading', { name: 'Verificação em duas etapas' });
+    return user;
+  }
+
+  it('a wrong code shows "Código inválido." and stays on the screen', async () => {
+    routes['POST /admin/api/session/mfa'] = () => ({ status: 401, body: { code: 'INVALID_CODE' } });
+    const user = await toMfa(['TOTP']);
+    await user.type(screen.getByLabelText('Código'), '000000');
+    await user.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByText('Código inválido.')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Verificação em duas etapas' })).toBeInTheDocument();
+  });
+
+  it('MFA_EXPIRED goes back to the login with a message', async () => {
+    routes['POST /admin/api/session/mfa'] = () => ({ status: 401, body: { code: 'MFA_EXPIRED' } });
+    const user = await toMfa(['TOTP']);
+    await user.type(screen.getByLabelText('Código'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Verificar' }));
+    expect(await screen.findByText('Sua sessão expirou. Entre novamente.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Entrar' })).toBeInTheDocument();
+  });
+
+  it('the e-mail button appears only when EMAIL is selected and sends the code', async () => {
+    routes['POST /admin/api/session/mfa/email-code'] = () => ({ status: 200, body: { sent: true } });
+    const user = await toMfa(['TOTP', 'EMAIL']);
+    expect(screen.queryByRole('button', { name: 'Enviar código por e-mail' })).not.toBeInTheDocument();
+    await user.click(screen.getByLabelText('Código por e-mail'));
+    await user.click(screen.getByRole('button', { name: 'Enviar código por e-mail' }));
+    expect(await screen.findByText('Código enviado para o seu e-mail.')).toBeInTheDocument();
+    const call = calls.find((c) => c.key === 'POST /admin/api/session/mfa/email-code')!;
+    expect(call).toBeDefined();
+    expect(calls.some((c) => c.key === 'POST /admin/api/session/mfa')).toBe(false);
+  });
+
+  it('selects EMAIL by default when it is the only code method and the code is then verified with EMAIL', async () => {
+    routes['POST /admin/api/session/mfa/email-code'] = () => ({ status: 200, body: { sent: true } });
+    routes['POST /admin/api/session/mfa'] = () => ({ status: 200, body: { state: 'active', email: 'a@b.com', csrfToken: 't' } });
+    const user = await toMfa(['EMAIL', 'RECOVERY']);
+    await user.click(screen.getByRole('button', { name: 'Enviar código por e-mail' }));
+    await screen.findByText('Código enviado para o seu e-mail.');
+    await user.type(screen.getByLabelText('Código'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Verificar' }));
+    await screen.findByText('a@b.com');
+    expect(calls.find((c) => c.key === 'POST /admin/api/session/mfa')!.body).toEqual({ code: '123456', method: 'EMAIL' });
+  });
+
+  it.each([
+    [429, 'RATE_LIMITED', 'Aguarde um minuto antes de pedir outro código.'],
+    [502, 'UPSTREAM_ERROR', 'Não foi possível enviar o código. Tente novamente.'],
+  ])('e-mail send %i %s shows its message', async (status, code, message) => {
+    routes['POST /admin/api/session/mfa/email-code'] = () => ({ status, body: { code } });
+    const user = await toMfa(['EMAIL']);
+    await user.click(screen.getByRole('button', { name: 'Enviar código por e-mail' }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it('e-mail send MFA_EXPIRED goes back to the login', async () => {
+    routes['POST /admin/api/session/mfa/email-code'] = () => ({ status: 401, body: { code: 'MFA_EXPIRED' } });
+    const user = await toMfa(['EMAIL']);
+    await user.click(screen.getByRole('button', { name: 'Enviar código por e-mail' }));
+    expect(await screen.findByText('Sua sessão expirou. Entre novamente.')).toBeInTheDocument();
   });
 });
