@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { makeHarness } from './helpers.js';
 import type { FakeAuthOptions } from './fake-auth.js';
 
@@ -17,7 +17,7 @@ async function setup(opts: FakeAuthOptions = {}, logLevel = 'info') {
       headers: { 'x-csrf-token': csrf },
     });
   const upstream = () => H.fake.calls.filter((c) => c.path.includes('/authentication_api/api/v1/') && !c.path.includes('/auth/'));
-  return { call, upstream };
+  return { call, upstream, sid };
 }
 
 const patchCalls = (u: { method: string }[]) => u.filter((c) => c.method === 'PATCH');
@@ -68,24 +68,43 @@ describe('admin rules', () => {
     expect(upstream().map((c) => c.method)).toEqual(['PATCH']);
   });
 
-  it('client secret in POST /client-apps response is returned once and never appears in logs', async () => {
-    const { call } = await setup({}, 'trace');
-    const created = await call('POST', '/admin/api/auth/client-apps', { name: 'App' });
+  it('client secret in POST /client-apps response is returned once and never appears in any log sink', async () => {
+    const { call, sid } = await setup({}, 'trace');
+    const sinks: string[] = [];
+    const grab = (...a: unknown[]) => {
+      sinks.push(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
+      return true;
+    };
+    for (const m of ['log', 'info', 'warn', 'error', 'debug'] as const) vi.spyOn(console, m).mockImplementation(grab);
+    vi.spyOn(process.stdout, 'write').mockImplementation(grab as never);
+    vi.spyOn(process.stderr, 'write').mockImplementation(grab as never);
+    H.h.logs.length = 0;
+
+    let created, list;
+    try {
+      created = await call('POST', '/admin/api/auth/client-apps', { name: 'App' });
+      list = await call('GET', '/admin/api/auth/client-apps');
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    // The browser gets the secret exactly once, on creation.
     expect(created.statusCode).toBe(201);
     expect(created.json().clientSecret).toBe('s3cr3t-XYZ');
-    const list = await call('GET', '/admin/api/auth/client-apps');
     expect(list.statusCode).toBe(200);
-    expect(JSON.stringify(list.json())).not.toContain('s3cr3t');
-    const listed = H.fake.calls.filter((c) => c.method === 'GET' && c.path.endsWith('/client-apps'));
-    expect(listed).toHaveLength(1);
+    expect(list.body).not.toContain('s3cr3t');
 
-    const logs = H.h.logs.join('');
-    expect(logs.length).toBeGreaterThan(0);
-    expect(logs).not.toContain('s3cr3t-XYZ');
+    const pino = H.h.logs.join('');
+    // Proof that the capture works: requests were really logged.
+    expect(pino.length).toBeGreaterThan(0);
+    expect(pino).toContain('/admin/api/auth/client-apps');
+
     const post = H.fake.calls.find((c) => c.method === 'POST' && c.path.endsWith('/client-apps'))!;
     const access = String(post.headers.authorization).replace('Bearer ', '');
     expect(access.length).toBeGreaterThan(10);
-    expect(logs).not.toContain(access);
-    expect(logs).not.toContain('refresh-1');
+    const all = [pino, ...sinks].join('\n');
+    for (const secret of ['s3cr3t-XYZ', access, 'refresh-1', sid, 'Bearer ']) {
+      expect(all).not.toContain(secret);
+    }
   });
 });
