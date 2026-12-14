@@ -74,7 +74,7 @@ describe('proxy', () => {
     expect(bad.statusCode).toBe(400);
     expect(bad.json()).toEqual({ code: 'ROLE_ONLY' });
     expect(upstream()).toHaveLength(0);
-    const ok = await call('PATCH', '/admin/api/auth/users/u1', { payload: { role: 'USER' } });
+    const ok = await call('PATCH', '/admin/api/auth/users/u1', { payload: { role: 'ADMIN' } });
     expect(ok.statusCode).toBe(200);
     expect(upstream()).toHaveLength(1);
   });

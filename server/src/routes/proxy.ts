@@ -48,6 +48,28 @@ export function registerProxyRoutes(app: FastifyInstance, deps: UpstreamDeps) {
       const ok =
         b !== null && typeof b === 'object' && !Array.isArray(b) && Object.keys(b).every((k) => k === 'role');
       if (!ok) return reply.code(400).send({ code: 'ROLE_ONLY' });
+
+      // Demotion guard: anything other than promoting to ADMIN.
+      if ((b as { role?: unknown }).role !== 'ADMIN') {
+        const targetId = decodeURIComponent(path.slice('/users/'.length));
+        if (targetId === req.adminSession!.userId) return reply.code(409).send({ code: 'SELF_DEMOTION' });
+        const list = await callWithRefresh(deps, req, reply, (accessToken) =>
+          deps.auth.request('GET', '/users', {
+            accessToken,
+            query: { role: 'ADMIN', limit: '100' },
+            ctx: requestContext(req),
+          }),
+        );
+        if (!list) return reply;
+        const body = list.body as { data?: { id?: string }[]; total?: number } | null;
+        if (list.status < 200 || list.status >= 300 || !body || !Array.isArray(body.data)) {
+          return reply.code(502).send({ code: 'UPSTREAM_ERROR' });
+        }
+        const isAdmin = body.data.some((u) => u.id === targetId);
+        if (isAdmin && (typeof body.total !== 'number' || body.total <= 1)) {
+          return reply.code(409).send({ code: 'LAST_ADMIN' });
+        }
+      }
     }
 
     const query: Record<string, string> = {};

@@ -6,7 +6,7 @@ import { loadConfig } from '../src/config.js';
 import { MemorySessionStore } from '../src/session/memory-store.js';
 import { startFakeAuth, type FakeAuthOptions } from './fake-auth.js';
 
-export async function makeHarness(opts: FakeAuthOptions) {
+export async function makeHarness(opts: FakeAuthOptions, logLevel = 'info') {
   const fake = await startFakeAuth(opts);
   const config = loadConfig({ AUTH_API_URL: fake.url, SESSION_KEY: 'ab'.repeat(32), DATABASE_URL: 'postgres://x' });
   const store = new MemorySessionStore();
@@ -22,7 +22,7 @@ export async function makeHarness(opts: FakeAuthOptions) {
     store,
     auth: new AuthClient(fake.url),
     now: () => h.clock,
-    logger: { level: 'info', stream },
+    logger: { level: logLevel, stream },
   });
   await app.ready();
   const close = async () => {

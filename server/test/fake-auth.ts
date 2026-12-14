@@ -27,6 +27,11 @@ export interface FakeAuthOptions {
   refreshFails?: boolean;
   /** login/mfa verify return an access token that is not a JWT */
   malformedJwt?: boolean;
+  /** ids returned by GET /users?role=ADMIN (total = length unless adminTotal is set) */
+  admins?: string[];
+  adminTotal?: number;
+  /** GET /users?role=ADMIN answers this status instead of the list */
+  adminListStatus?: number;
 }
 
 const P = '/authentication_api/api/v1';
@@ -96,6 +101,23 @@ export async function startFakeAuth(opts: FakeAuthOptions = {}) {
     const b = req.body as { code: string };
     if (b.code !== '123456') return reply.code(400).send({ message: 'bad code' });
     return { recoveryCodes: Array.from({ length: 10 }, (_, i) => `rc-${i}`) };
+  });
+
+  app.get(`${P}/users`, async (req, reply) => {
+    if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
+    const q = req.query as { role?: string };
+    if (q.role !== 'ADMIN' || !opts.admins) return reply.header('etag', 'W/"v1"').send({ ok: true, path: req.url });
+    if (opts.adminListStatus) return reply.code(opts.adminListStatus).send({ message: 'boom' });
+    const data = opts.admins.map((id) => ({ id, name: id, email: `${id}@example.com`, role: 'ADMIN', status: 'ACTIVE', createdAt: '2026-01-01' }));
+    return { data, total: opts.adminTotal ?? data.length, page: 1, limit: 100 };
+  });
+  app.post(`${P}/client-apps`, async (req, reply) => {
+    if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
+    return reply.code(201).send({ id: 'c1', name: 'App', clientId: 'cid', clientSecret: 's3cr3t-XYZ' });
+  });
+  app.get(`${P}/client-apps`, async (req, reply) => {
+    if (unauthorized(req)) return reply.code(401).send({ message: 'expired' });
+    return { data: [{ id: 'c1', name: 'App', clientId: 'cid' }] };
   });
 
   // Generic protected routes (the allowlisted admin APIs).
