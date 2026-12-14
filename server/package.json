@@ -13,6 +13,9 @@
     "vitest": "^5.1.2"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
+    "fastify": "^5.12.9",
+    "jose": "^6.3.1",
     "pg": "^8.23.1"
   }
 }
