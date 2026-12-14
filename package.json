@@ -2,7 +2,7 @@
   "name": "admin-panel",
   "private": true,
   "type": "module",
-  "workspaces": ["server"],
+  "workspaces": ["server", "web"],
   "scripts": {
     "test": "npm test --workspaces --if-present",
     "build": "npm run build --workspaces --if-present"
