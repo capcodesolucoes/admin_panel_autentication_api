@@ -25,7 +25,7 @@ type LoginResponse =
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const { setMfaMethods, startEnrollment, notice, setNotice } = useSession();
+  const { status, setMfaMethods, startEnrollment, notice, setNotice } = useSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +65,7 @@ export function LoginPage() {
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
         </label>
         {error && <p role="alert" className="error">{error}</p>}
-        <button type="submit" disabled={busy}>Entrar</button>
+        <button type="submit" disabled={busy || status === 'loading'}>Entrar</button>
       </form>
     </main>
   );

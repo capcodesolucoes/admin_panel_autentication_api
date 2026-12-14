@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api, setCsrfToken, setOnSessionExpired } from './api';
 
@@ -36,8 +36,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState<string | null>(null);
   const [mfaMethods, setMfaMethods] = useState<string[] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Bumped on every local status change so a late bootstrap response cannot overwrite it.
+  const generation = useRef(0);
 
   const clear = useCallback(() => {
+    generation.current++;
     setCsrfToken(null);
     setEmail(null);
     setMfaMethods(null);
@@ -45,11 +48,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const startEnrollment = useCallback((csrfToken: string) => {
+    generation.current++;
     setCsrfToken(csrfToken);
     setStatus('mfa_enrollment');
   }, []);
 
   const activate = useCallback((e: string, csrfToken: string) => {
+    generation.current++;
     setCsrfToken(csrfToken);
     setEmail(e);
     setStatus('active');
@@ -66,9 +71,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    const started = generation.current;
+    const stale = () => cancelled || generation.current !== started;
     api<SessionResponse>('GET', '/session', { silent: true })
       .then(({ data }) => {
-        if (cancelled) return;
+        if (stale()) return;
         if (data.csrfToken) setCsrfToken(data.csrfToken);
         if (data.state === 'active') {
           setEmail(data.email ?? null);
@@ -80,7 +87,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       })
       .catch(() => {
-        if (!cancelled) setStatus('anonymous');
+        if (!stale()) setStatus('anonymous');
       });
     return () => {
       cancelled = true;

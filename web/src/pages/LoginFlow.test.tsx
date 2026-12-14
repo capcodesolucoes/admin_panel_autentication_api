@@ -4,8 +4,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { setCsrfToken, setOnSessionExpired } from '../api';
+import { SessionProvider, useSession } from '../session';
 
-type Handler = (body: any) => { status: number; body?: unknown };
+type Result = { status: number; body?: unknown };
+type Handler = (body: any) => Result | Promise<Result>;
 let routes: Record<string, Handler>;
 let calls: { key: string; body: any; csrf: string | null }[];
 
@@ -17,7 +19,7 @@ function mockFetch() {
       const body = init.body ? JSON.parse(init.body) : undefined;
       calls.push({ key, body, csrf: init.headers?.['X-CSRF-Token'] ?? null });
       const h = routes[key];
-      const r = h ? h(body) : { status: 404, body: { code: 'NOT_FOUND' } };
+      const r = h ? await h(body) : { status: 404, body: { code: 'NOT_FOUND' } };
       return new Response(r.status === 204 ? null : JSON.stringify(r.body ?? {}), {
         status: r.status,
         headers: { 'content-type': 'application/json' },
@@ -164,5 +166,105 @@ describe('login flow', () => {
       await expect(api('GET', '/auth/applications')).rejects.toBeTruthy();
     });
     expect(await screen.findByText('Sua sessão expirou. Entre novamente.')).toBeInTheDocument();
+  });
+
+  it('disables the login submit while the bootstrap is pending', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    routes['GET /admin/api/session'] = async () => {
+      await gate;
+      return { status: 401, body: { code: 'SESSION_EXPIRED' } };
+    };
+    renderAt('/login');
+    expect(await screen.findByRole('button', { name: 'Entrar' })).toBeDisabled();
+    await act(async () => release());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Entrar' })).toBeEnabled());
+  });
+
+  it('a late bootstrap 401 does not override mfa_enrollment', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    routes['GET /admin/api/session'] = async () => {
+      await gate;
+      return { status: 401, body: { code: 'SESSION_EXPIRED' } };
+    };
+    function Probe() {
+      const { status, startEnrollment } = useSession();
+      return (
+        <>
+          <span data-testid="status">{status}</span>
+          <button onClick={() => startEnrollment('t')}>go</button>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <SessionProvider>
+          <Probe />
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+    await user.click(screen.getByRole('button', { name: 'go' }));
+    expect(screen.getByTestId('status')).toHaveTextContent('mfa_enrollment');
+    await act(async () => release());
+    expect(screen.getByTestId('status')).toHaveTextContent('mfa_enrollment');
+  });
+});
+
+describe('enrollment errors', () => {
+  async function toVerify(verify: Handler) {
+    routes['POST /admin/api/session/login'] = () => ({
+      status: 200,
+      body: { state: 'mfa_enrollment', csrfToken: 'enr-tok' },
+    });
+    routes['POST /admin/api/session/mfa-setup'] = () => ({
+      status: 200,
+      body: { qrCodeUrl: 'data:image/png;base64,AAAA' },
+    });
+    routes['POST /admin/api/session/mfa-setup/verify'] = verify;
+    const user = userEvent.setup();
+    renderAt('/login');
+    await fillLogin(user);
+    await screen.findByAltText('QR code para o aplicativo autenticador');
+    await user.type(screen.getByLabelText('Código'), '111111');
+    await user.click(screen.getByRole('button', { name: 'Ativar' }));
+  }
+
+  it.each([
+    [401, 'INVALID_CODE', 'Código inválido.'],
+    [429, 'RATE_LIMITED', 'Muitas tentativas. Aguarde e tente novamente.'],
+    [429, 'WHATEVER', 'Muitas tentativas. Aguarde e tente novamente.'],
+    [500, 'UPSTREAM_ERROR', 'Não foi possível concluir. Tente novamente.'],
+  ])('verify %i %s shows its message', async (status, code, message) => {
+    await toVerify(() => ({ status, body: { code } }));
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it('verify SESSION_EXPIRED goes to the login with the expiry message', async () => {
+    await toVerify(() => ({ status: 401, body: { code: 'SESSION_EXPIRED' } }));
+    expect(await screen.findByText('Sua sessão expirou. Entre novamente.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Entrar' })).toBeInTheDocument();
+  });
+
+  it('retries the QR setup after a failure', async () => {
+    routes['POST /admin/api/session/login'] = () => ({
+      status: 200,
+      body: { state: 'mfa_enrollment', csrfToken: 'enr-tok' },
+    });
+    let n = 0;
+    routes['POST /admin/api/session/mfa-setup'] = () =>
+      ++n === 1
+        ? { status: 502, body: { code: 'UPSTREAM_ERROR' } }
+        : { status: 200, body: { qrCodeUrl: 'data:image/png;base64,BBBB' } };
+    const user = userEvent.setup();
+    renderAt('/login');
+    await fillLogin(user);
+    await user.click(await screen.findByRole('button', { name: 'Tentar novamente' }));
+    expect(await screen.findByAltText('QR code para o aplicativo autenticador')).toHaveAttribute(
+      'src',
+      'data:image/png;base64,BBBB',
+    );
+    expect(screen.queryByRole('button', { name: 'Tentar novamente' })).not.toBeInTheDocument();
   });
 });
